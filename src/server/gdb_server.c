@@ -2735,7 +2735,6 @@ static bool gdb_handle_vcont_packet(struct connection *connection, const char *p
 
 	if (parse[0] == ';') {
 		++parse;
-		--packet_size;
 	}
 
 	/* simple case, a continue packet */
@@ -2777,11 +2776,9 @@ static bool gdb_handle_vcont_packet(struct connection *connection, const char *p
 			char *endp;
 
 			parse += 2;
-			packet_size -= 2;
-
+	
 			thread_id = strtoll(parse, &endp, 16);
 			if (endp != NULL) {
-				packet_size -= endp - parse;
 				parse = endp;
 			}
 
@@ -2801,7 +2798,6 @@ static bool gdb_handle_vcont_packet(struct connection *connection, const char *p
 
 			if (parse[0] == ';') {
 				++parse;
-				--packet_size;
 
 				if (parse[0] == 'c') {
 					parse += 1;
