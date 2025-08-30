@@ -516,12 +516,12 @@ static const struct command_registration serialnum_command_handlers[] = {
 	},
 	COMMAND_REGISTRATION_DONE
 };
-static const char * const picoprobe_transports[] = { "swd", NULL };
 
 struct adapter_driver picoprobe_adapter_driver = {
 	.name = "picoprobe",
 	.commands = serialnum_command_handlers,
-	.transport_ids = 0, /* filled dynamically */
+	.transport_ids = TRANSPORT_SWD,
+	.transport_preferred_id = TRANSPORT_SWD,
 	.swd_ops = &picoprobe_swd,
 	.init = picoprobe_init,
 	.quit = picoprobe_quit,
