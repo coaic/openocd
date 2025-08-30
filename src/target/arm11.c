@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 /***************************************************************************
  *   Copyright (C) 2008 digenius technology GmbH.                          *
  *   Michael Bruck                                                         *
@@ -7,19 +9,6 @@
  *   Copyright (C) 2008 Georg Acher <acher@in.tum.de>                      *
  *                                                                         *
  *   Copyright (C) 2009 David Brownell                                     *
- *                                                                         *
- *   This program is free software; you can redistribute it and/or modify  *
- *   it under the terms of the GNU General Public License as published by  *
- *   the Free Software Foundation; either version 2 of the License, or     *
- *   (at your option) any later version.                                   *
- *                                                                         *
- *   This program is distributed in the hope that it will be useful,       *
- *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
- *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
- *   GNU General Public License for more details.                          *
- *                                                                         *
- *   You should have received a copy of the GNU General Public License     *
- *   along with this program.  If not, see <http://www.gnu.org/licenses/>. *
  ***************************************************************************/
 
 #ifdef HAVE_CONFIG_H
@@ -41,8 +30,8 @@
 #endif
 
 
-static int arm11_step(struct target *target, int current,
-		target_addr_t address, int handle_breakpoints);
+static int arm11_step(struct target *target, bool current,
+		target_addr_t address, bool handle_breakpoints);
 
 
 /** Check and if necessary take control of the system
@@ -51,14 +40,14 @@ static int arm11_step(struct target *target, int current,
  */
 static int arm11_check_init(struct arm11_common *arm11)
 {
-	CHECK_RETVAL(arm11_read_DSCR(arm11));
+	CHECK_RETVAL(arm11_read_dscr(arm11));
 
 	if (!(arm11->dscr & DSCR_HALT_DBG_MODE)) {
-		LOG_DEBUG("DSCR %08x", (unsigned) arm11->dscr);
+		LOG_DEBUG("DSCR %08" PRIx32, arm11->dscr);
 		LOG_DEBUG("Bringing target into debug mode");
 
 		arm11->dscr |= DSCR_HALT_DBG_MODE;
-		CHECK_RETVAL(arm11_write_DSCR(arm11, arm11->dscr));
+		CHECK_RETVAL(arm11_write_dscr(arm11, arm11->dscr));
 
 		/* add further reset initialization here */
 
@@ -104,9 +93,9 @@ static int arm11_debug_entry(struct arm11_common *arm11)
 	/* maybe save wDTR (pending DCC write to debug SW, e.g. libdcc) */
 	arm11->is_wdtr_saved = !!(arm11->dscr & DSCR_DTR_TX_FULL);
 	if (arm11->is_wdtr_saved) {
-		arm11_add_debug_SCAN_N(arm11, 0x05, ARM11_TAP_DEFAULT);
+		arm11_add_debug_scan_n(arm11, 0x05, ARM11_TAP_DEFAULT);
 
-		arm11_add_IR(arm11, ARM11_INTEST, ARM11_TAP_DEFAULT);
+		arm11_add_ir(arm11, ARM11_INTEST, ARM11_TAP_DEFAULT);
 
 		struct scan_field chain5_fields[3];
 
@@ -126,7 +115,7 @@ static int arm11_debug_entry(struct arm11_common *arm11)
 	 * but not to issue ITRs(?).  The ARMv7 arch spec says it's required
 	 * for executing instructions via ITR.
 	 */
-	CHECK_RETVAL(arm11_write_DSCR(arm11, DSCR_ITR_EN | arm11->dscr));
+	CHECK_RETVAL(arm11_write_dscr(arm11, DSCR_ITR_EN | arm11->dscr));
 
 
 	/* From the spec:
@@ -143,14 +132,14 @@ static int arm11_debug_entry(struct arm11_common *arm11)
 		/* mcr	   15, 0, r0, cr7, cr10, {4} */
 		arm11_run_instr_no_data1(arm11, 0xee070f9a);
 
-		uint32_t dscr = arm11_read_DSCR(arm11);
+		uint32_t dscr = arm11_read_dscr(arm11);
 
 		LOG_DEBUG("DRAIN, DSCR %08x", dscr);
 
 		if (dscr & ARM11_DSCR_STICKY_IMPRECISE_DATA_ABORT) {
 			arm11_run_instr_no_data1(arm11, 0xe320f000);
 
-			dscr = arm11_read_DSCR(arm11);
+			dscr = arm11_read_dscr(arm11);
 
 			LOG_DEBUG("DRAIN, DSCR %08x (DONE)", dscr);
 
@@ -242,7 +231,7 @@ static int arm11_leave_debug_state(struct arm11_common *arm11, bool bpwp)
 	/* spec says clear wDTR and rDTR; we assume they are clear as
 	   otherwise our programming would be sloppy */
 	{
-		CHECK_RETVAL(arm11_read_DSCR(arm11));
+		CHECK_RETVAL(arm11_read_dscr(arm11));
 
 		if (arm11->dscr & (DSCR_DTR_RX_FULL | DSCR_DTR_TX_FULL)) {
 			/*
@@ -252,8 +241,7 @@ static int arm11_leave_debug_state(struct arm11_common *arm11, bool bpwp)
 			registers hold data that was written by one side (CPU or JTAG) and not
 			read out by the other side.
 			*/
-			LOG_ERROR("wDTR/rDTR inconsistent (DSCR %08x)",
-				(unsigned) arm11->dscr);
+			LOG_ERROR("wDTR/rDTR inconsistent (DSCR %08" PRIx32 ")", arm11->dscr);
 			return ERROR_FAIL;
 		}
 	}
@@ -285,23 +273,23 @@ static int arm11_leave_debug_state(struct arm11_common *arm11, bool bpwp)
 	register_cache_invalidate(arm11->arm.core_cache);
 
 	/* restore DSCR */
-	CHECK_RETVAL(arm11_write_DSCR(arm11, arm11->dscr));
+	CHECK_RETVAL(arm11_write_dscr(arm11, arm11->dscr));
 
 	/* maybe restore rDTR */
 	if (arm11->is_rdtr_saved) {
-		arm11_add_debug_SCAN_N(arm11, 0x05, ARM11_TAP_DEFAULT);
+		arm11_add_debug_scan_n(arm11, 0x05, ARM11_TAP_DEFAULT);
 
-		arm11_add_IR(arm11, ARM11_EXTEST, ARM11_TAP_DEFAULT);
+		arm11_add_ir(arm11, ARM11_EXTEST, ARM11_TAP_DEFAULT);
 
 		struct scan_field chain5_fields[3];
 
-		uint8_t Ready           = 0;			/* ignored */
-		uint8_t Valid           = 0;			/* ignored */
+		uint8_t ready           = 0;			/* ignored */
+		uint8_t valid           = 0;			/* ignored */
 
 		arm11_setup_field(arm11, 32, &arm11->saved_rdtr,
 			NULL, chain5_fields + 0);
-		arm11_setup_field(arm11,  1, &Ready,    NULL, chain5_fields + 1);
-		arm11_setup_field(arm11,  1, &Valid,    NULL, chain5_fields + 2);
+		arm11_setup_field(arm11,  1, &ready,    NULL, chain5_fields + 1);
+		arm11_setup_field(arm11,  1, &valid,    NULL, chain5_fields + 2);
 
 		arm11_add_dr_scan_vc(arm11->arm.target->tap, ARRAY_SIZE(
 				chain5_fields), chain5_fields, TAP_DRPAUSE);
@@ -355,8 +343,7 @@ static int arm11_arch_state(struct target *target)
 	/* REVISIT also display ARM11-specific MMU and cache status ... */
 
 	if (target->debug_reason == DBG_REASON_WATCHPOINT)
-		LOG_USER("Watchpoint triggered at PC %#08x",
-			(unsigned) arm11->dpm.wp_pc);
+		LOG_USER("Watchpoint triggered at PC " TARGET_ADDR_FMT, arm11->dpm.wp_addr);
 
 	return retval;
 }
@@ -377,14 +364,14 @@ static int arm11_halt(struct target *target)
 		return ERROR_OK;
 	}
 
-	arm11_add_IR(arm11, ARM11_HALT, TAP_IDLE);
+	arm11_add_ir(arm11, ARM11_HALT, TAP_IDLE);
 
 	CHECK_RETVAL(jtag_execute_queue());
 
 	int i = 0;
 
 	while (1) {
-		CHECK_RETVAL(arm11_read_DSCR(arm11));
+		CHECK_RETVAL(arm11_read_dscr(arm11));
 
 		if (arm11->dscr & DSCR_CORE_HALTED)
 			break;
@@ -414,7 +401,8 @@ static int arm11_halt(struct target *target)
 	return ERROR_OK;
 }
 
-static uint32_t arm11_nextpc(struct arm11_common *arm11, int current, uint32_t address)
+static uint32_t arm11_nextpc(struct arm11_common *arm11, bool current,
+		uint32_t address)
 {
 	void *value = arm11->arm.pc->value;
 
@@ -448,8 +436,8 @@ static uint32_t arm11_nextpc(struct arm11_common *arm11, int current, uint32_t a
 	return address;
 }
 
-static int arm11_resume(struct target *target, int current,
-	target_addr_t address, int handle_breakpoints, int debug_execution)
+static int arm11_resume(struct target *target, bool current,
+	target_addr_t address, bool handle_breakpoints, bool debug_execution)
 {
 	/*	  LOG_DEBUG("current %d  address %08x  handle_breakpoints %d  debug_execution %d", */
 	/*	current, address, handle_breakpoints, debug_execution); */
@@ -461,7 +449,7 @@ static int arm11_resume(struct target *target, int current,
 
 
 	if (target->state != TARGET_HALTED) {
-		LOG_ERROR("Target not halted");
+		LOG_TARGET_ERROR(target, "not halted");
 		return ERROR_TARGET_NOT_HALTED;
 	}
 
@@ -482,7 +470,7 @@ static int arm11_resume(struct target *target, int current,
 		for (bp = target->breakpoints; bp; bp = bp->next) {
 			if (bp->address == address) {
 				LOG_DEBUG("must step over %08" TARGET_PRIxADDR "", bp->address);
-				arm11_step(target, 1, 0, 0);
+				arm11_step(target, true, 0, false);
 				break;
 			}
 		}
@@ -491,7 +479,7 @@ static int arm11_resume(struct target *target, int current,
 	/* activate all breakpoints */
 	if (true) {
 		struct breakpoint *bp;
-		unsigned brp_num = 0;
+		unsigned int brp_num = 0;
 
 		for (bp = target->breakpoints; bp; bp = bp->next) {
 			struct arm11_sc7_action brp[2];
@@ -520,15 +508,15 @@ static int arm11_resume(struct target *target, int current,
 	/* activate all watchpoints and breakpoints */
 	CHECK_RETVAL(arm11_leave_debug_state(arm11, true));
 
-	arm11_add_IR(arm11, ARM11_RESTART, TAP_IDLE);
+	arm11_add_ir(arm11, ARM11_RESTART, TAP_IDLE);
 
 	CHECK_RETVAL(jtag_execute_queue());
 
 	int i = 0;
 	while (1) {
-		CHECK_RETVAL(arm11_read_DSCR(arm11));
+		CHECK_RETVAL(arm11_read_dscr(arm11));
 
-		LOG_DEBUG("DSCR %08x", (unsigned) arm11->dscr);
+		LOG_DEBUG("DSCR %08" PRIx32, arm11->dscr);
 
 		if (arm11->dscr & DSCR_CORE_RESTARTED)
 			break;
@@ -556,14 +544,14 @@ static int arm11_resume(struct target *target, int current,
 	return ERROR_OK;
 }
 
-static int arm11_step(struct target *target, int current,
-	target_addr_t address, int handle_breakpoints)
+static int arm11_step(struct target *target, bool current,
+	target_addr_t address, bool handle_breakpoints)
 {
 	LOG_DEBUG("target->state: %s",
 		target_state_name(target));
 
 	if (target->state != TARGET_HALTED) {
-		LOG_WARNING("target was not halted");
+		LOG_TARGET_ERROR(target, "not halted");
 		return ERROR_TARGET_NOT_HALTED;
 	}
 
@@ -582,13 +570,13 @@ static int arm11_step(struct target *target, int current,
 
 	/* skip over BKPT */
 	if ((next_instruction & 0xFFF00070) == 0xe1200070) {
-		address = arm11_nextpc(arm11, 0, address + 4);
+		address = arm11_nextpc(arm11, false, address + 4);
 		LOG_DEBUG("Skipping BKPT %08" TARGET_PRIxADDR, address);
 	}
 	/* skip over Wait for interrupt / Standby
 	 * mcr	15, 0, r?, cr7, cr0, {4} */
 	else if ((next_instruction & 0xFFFF0FFF) == 0xee070f90) {
-		address = arm11_nextpc(arm11, 0, address + 4);
+		address = arm11_nextpc(arm11, false, address + 4);
 		LOG_DEBUG("Skipping WFI %08" TARGET_PRIxADDR, address);
 	}
 	/* ignore B to self */
@@ -662,7 +650,7 @@ static int arm11_step(struct target *target, int current,
 
 		CHECK_RETVAL(arm11_leave_debug_state(arm11, handle_breakpoints));
 
-		arm11_add_IR(arm11, ARM11_RESTART, TAP_IDLE);
+		arm11_add_ir(arm11, ARM11_RESTART, TAP_IDLE);
 
 		CHECK_RETVAL(jtag_execute_queue());
 
@@ -673,8 +661,8 @@ static int arm11_step(struct target *target, int current,
 			const uint32_t mask = DSCR_CORE_RESTARTED
 				| DSCR_CORE_HALTED;
 
-			CHECK_RETVAL(arm11_read_DSCR(arm11));
-			LOG_DEBUG("DSCR %08x e", (unsigned) arm11->dscr);
+			CHECK_RETVAL(arm11_read_dscr(arm11));
+			LOG_DEBUG("DSCR %08" PRIx32 " e", arm11->dscr);
 
 			if ((arm11->dscr & mask) == mask)
 				break;
@@ -810,7 +798,7 @@ static int arm11_read_memory_inner(struct target *target,
 	int retval;
 
 	if (target->state != TARGET_HALTED) {
-		LOG_WARNING("target was not halted");
+		LOG_TARGET_ERROR(target, "not halted");
 		return ERROR_TARGET_NOT_HALTED;
 	}
 
@@ -908,7 +896,7 @@ static int arm11_write_memory_inner(struct target *target,
 	int retval;
 
 	if (target->state != TARGET_HALTED) {
-		LOG_WARNING("target was not halted");
+		LOG_TARGET_ERROR(target, "not halted");
 		return ERROR_TARGET_NOT_HALTED;
 	}
 
@@ -1024,10 +1012,8 @@ static int arm11_write_memory_inner(struct target *target,
 			return retval;
 
 		if (address + size * count != r0) {
-			LOG_ERROR("Data transfer failed. Expected end "
-				"address 0x%08x, got 0x%08x",
-				(unsigned) (address + size * count),
-				(unsigned) r0);
+			LOG_ERROR("Data transfer failed. Expected end address 0x%08" PRIx32 ", got 0x%08" PRIx32,
+				address + size * count, r0);
 
 			if (burst)
 				LOG_ERROR(
@@ -1093,11 +1079,11 @@ static int arm11_remove_breakpoint(struct target *target,
 	return ERROR_OK;
 }
 
-static int arm11_target_create(struct target *target, Jim_Interp *interp)
+static int arm11_target_create(struct target *target)
 {
 	struct arm11_common *arm11;
 
-	if (target->tap == NULL)
+	if (!target->tap)
 		return ERROR_FAIL;
 
 	if (target->tap->ir_length != 5) {
@@ -1152,7 +1138,7 @@ static int arm11_examine(struct target *target)
 
 	/* check IDCODE */
 
-	arm11_add_IR(arm11, ARM11_IDCODE, ARM11_TAP_DEFAULT);
+	arm11_add_ir(arm11, ARM11_IDCODE, ARM11_TAP_DEFAULT);
 
 	struct scan_field idcode_field;
 
@@ -1162,9 +1148,9 @@ static int arm11_examine(struct target *target)
 
 	/* check DIDR */
 
-	arm11_add_debug_SCAN_N(arm11, 0x00, ARM11_TAP_DEFAULT);
+	arm11_add_debug_scan_n(arm11, 0x00, ARM11_TAP_DEFAULT);
 
-	arm11_add_IR(arm11, ARM11_INTEST, ARM11_TAP_DEFAULT);
+	arm11_add_ir(arm11, ARM11_INTEST, ARM11_TAP_DEFAULT);
 
 	struct scan_field chain0_fields[2];
 

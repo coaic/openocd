@@ -1,8 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+
 #  Copyright (C) 2015, 2020 Synopsys, Inc.
 #  Anton Kolesov <anton.kolesov@synopsys.com>
 #  Didin Evgeniy <didin@synopsys.com>
-#
-# SPDX-License-Identifier: GPL-2.0-or-later
 
 source [find cpu/arc/common.tcl]
 
@@ -41,7 +41,7 @@ proc arc_v2_examine_target { {target ""} } {
 			# 0b01 - 4 actionpoints
 			# 0b10 - 8 actionpoints
 			# 0b11 - reserved.
-			set ap_num [expr 0x2 << ($ap_build_type & 3)]
+			set ap_num [expr {0x2 << ($ap_build_type & 3)}]
 			# Expression on top may produce 16 action points - which is a
 			# reserved value for now.
 			if { $ap_num < 16 } {
@@ -173,8 +173,8 @@ proc arc_v2_init_regs { } {
 		r19      19 uint32
 		r20      20 uint32
 		r21      21 uint32
-		r22      23 uint32
-		r23      24 uint32
+		r22      22 uint32
+		r23      23 uint32
 		r24      24 uint32
 		r25      25 uint32
 		gp       26 data_ptr
@@ -341,6 +341,6 @@ proc arc_v2_reset { {target ""} } {
 	# to write directly via JTAG layer...
 	set num_ap [arc num-actionpoints]
 	for {set i 0} {$i < $num_ap} {incr i} {
-		arc jtag set-aux-reg [expr 0x222 + $i * 3] 0
+		arc jtag set-aux-reg [expr {0x222 + $i * 3}] 0
 	}
 }

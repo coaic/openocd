@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 /***************************************************************************
  *   Copyright (C) 2007 by Juergen Stuber <juergen@jstuber.net>            *
  *   based on Dominic Rath's and Benedikt Sauter's usbprog.c               *
@@ -13,19 +15,6 @@
  *                                                                         *
  *   Copyright (C) 2015 by Paul Fertser                                    *
  *   fercerpav@gmail.com                                                   *
- *                                                                         *
- *   This program is free software; you can redistribute it and/or modify  *
- *   it under the terms of the GNU General Public License as published by  *
- *   the Free Software Foundation; either version 2 of the License, or     *
- *   (at your option) any later version.                                   *
- *                                                                         *
- *   This program is distributed in the hope that it will be useful,       *
- *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
- *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
- *   GNU General Public License for more details.                          *
- *                                                                         *
- *   You should have received a copy of the GNU General Public License     *
- *   along with this program.  If not, see <http://www.gnu.org/licenses/>. *
  ***************************************************************************/
 
 #ifdef HAVE_CONFIG_H
@@ -38,7 +27,8 @@
 #include <jtag/interface.h>
 #include <jtag/swd.h>
 #include <jtag/commands.h>
-#include <jtag/drivers/jtag_usb_common.h>
+#include <jtag/adapter.h>
+#include <helper/replacements.h>
 #include <target/cortex_m.h>
 
 #include <libjaylink/libjaylink.h>
@@ -88,11 +78,11 @@ static struct device_config config;
 static struct device_config tmp_config;
 
 /* Queue command functions */
-static void jlink_end_state(tap_state_t state);
+static void jlink_end_state(enum tap_state state);
 static void jlink_state_move(void);
-static void jlink_path_move(int num_states, tap_state_t *path);
-static void jlink_stableclocks(int num_cycles);
-static void jlink_runtest(int num_cycles);
+static void jlink_path_move(unsigned int num_states, enum tap_state *path);
+static void jlink_stableclocks(unsigned int num_cycles);
+static void jlink_runtest(unsigned int num_cycles);
 static void jlink_reset(int trst, int srst);
 static int jlink_reset_safe(int trst, int srst);
 static int jlink_swd_run_queue(void);
@@ -113,13 +103,11 @@ static int jlink_flush(void);
  * @param in A pointer to store TDO data to, if NULL the data will be discarded.
  * @param in_offset A bit offset for TDO data.
  * @param length Amount of bits to transfer out and in.
- *
- * @retval This function doesn't return any value.
  */
-static void jlink_clock_data(const uint8_t *out, unsigned out_offset,
-			     const uint8_t *tms_out, unsigned tms_offset,
-			     uint8_t *in, unsigned in_offset,
-			     unsigned length);
+static void jlink_clock_data(const uint8_t *out, unsigned int out_offset,
+			     const uint8_t *tms_out, unsigned int tms_offset,
+			     uint8_t *in, unsigned int in_offset,
+			     unsigned int length);
 
 static enum tap_state jlink_last_state = TAP_RESET;
 static int queued_retval;
@@ -152,7 +140,7 @@ static void jlink_execute_statemove(struct jtag_command *cmd)
 
 static void jlink_execute_pathmove(struct jtag_command *cmd)
 {
-	LOG_DEBUG_IO("pathmove: %i states, end in %i",
+	LOG_DEBUG_IO("pathmove: %u states, end in %i",
 		cmd->cmd.pathmove->num_states,
 		cmd->cmd.pathmove->path[cmd->cmd.pathmove->num_states - 1]);
 
@@ -171,7 +159,7 @@ static void jlink_execute_scan(struct jtag_command *cmd)
 		LOG_DEBUG("discarding trailing empty field");
 	}
 
-	if (cmd->cmd.scan->num_fields == 0) {
+	if (!cmd->cmd.scan->num_fields) {
 		LOG_DEBUG("empty scan, doing nothing");
 		return;
 	}
@@ -191,11 +179,11 @@ static void jlink_execute_scan(struct jtag_command *cmd)
 	jlink_end_state(cmd->cmd.scan->end_state);
 
 	struct scan_field *field = cmd->cmd.scan->fields;
-	unsigned scan_size = 0;
+	unsigned int scan_size = 0;
 
-	for (int i = 0; i < cmd->cmd.scan->num_fields; i++, field++) {
+	for (unsigned int i = 0; i < cmd->cmd.scan->num_fields; i++, field++) {
 		scan_size += field->num_bits;
-		LOG_DEBUG_IO("%s%s field %d/%d %d bits",
+		LOG_DEBUG_IO("%s%s field %u/%u %u bits",
 			field->in_value ? "in" : "",
 			field->out_value ? "out" : "",
 			i,
@@ -281,19 +269,19 @@ static int jlink_execute_command(struct jtag_command *cmd)
 			jlink_execute_sleep(cmd);
 			break;
 		default:
-			LOG_ERROR("BUG: Unknown JTAG command type encountered.");
+			LOG_ERROR("BUG: Unknown JTAG command type encountered");
 			return ERROR_JTAG_QUEUE_FAILED;
 	}
 
 	return ERROR_OK;
 }
 
-static int jlink_execute_queue(void)
+static int jlink_execute_queue(struct jtag_command *cmd_queue)
 {
 	int ret;
-	struct jtag_command *cmd = jtag_command_queue;
+	struct jtag_command *cmd = cmd_queue;
 
-	while (cmd != NULL) {
+	while (cmd) {
 		ret = jlink_execute_command(cmd);
 
 		if (ret != ERROR_OK)
@@ -315,7 +303,7 @@ static int jlink_speed(int speed)
 		ret = jaylink_get_speeds(devh, &tmp);
 
 		if (ret != JAYLINK_OK) {
-			LOG_ERROR("jaylink_get_speeds() failed: %s.",
+			LOG_ERROR("jaylink_get_speeds() failed: %s",
 				jaylink_strerror(ret));
 			return ERROR_JTAG_DEVICE_ERROR;
 		}
@@ -328,13 +316,13 @@ static int jlink_speed(int speed)
 
 	if (!speed) {
 		if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_ADAPTIVE_CLOCKING)) {
-			LOG_ERROR("Adaptive clocking is not supported by the device.");
+			LOG_ERROR("Adaptive clocking is not supported by the device");
 			return ERROR_JTAG_NOT_IMPLEMENTED;
 		}
 
 		speed = JAYLINK_SPEED_ADAPTIVE_CLOCKING;
 	} else if (speed > max_speed) {
-		LOG_INFO("Reduced speed from %d kHz to %d kHz (maximum).", speed,
+		LOG_INFO("Reduced speed from %d kHz to %d kHz (maximum)", speed,
 			max_speed);
 		speed = max_speed;
 	}
@@ -342,7 +330,7 @@ static int jlink_speed(int speed)
 	ret = jaylink_set_speed(devh, speed);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_set_speed() failed: %s.",
+		LOG_ERROR("jaylink_set_speed() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_JTAG_DEVICE_ERROR;
 	}
@@ -371,7 +359,7 @@ static bool read_device_config(struct device_config *cfg)
 	ret = jaylink_read_raw_config(devh, (uint8_t *)cfg);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_read_raw_config() failed: %s.",
+		LOG_ERROR("jaylink_read_raw_config() failed: %s",
 			jaylink_strerror(ret));
 		return false;
 	}
@@ -392,7 +380,7 @@ static int select_interface(void)
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_SELECT_TIF)) {
 		if (iface != JAYLINK_TIF_JTAG) {
-			LOG_ERROR("Device supports JTAG transport only.");
+			LOG_ERROR("Device supports JTAG transport only");
 			return ERROR_JTAG_INIT_FAILED;
 		}
 
@@ -402,20 +390,20 @@ static int select_interface(void)
 	ret = jaylink_get_available_interfaces(devh, &interfaces);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_available_interfaces() failed: %s.",
+		LOG_ERROR("jaylink_get_available_interfaces() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_JTAG_INIT_FAILED;
 	}
 
 	if (!(interfaces & (1 << iface))) {
-		LOG_ERROR("Selected transport is not supported by the device.");
+		LOG_ERROR("Selected transport is not supported by the device");
 		return ERROR_JTAG_INIT_FAILED;
 	}
 
 	ret = jaylink_select_interface(devh, iface, NULL);
 
 	if (ret < 0) {
-		LOG_ERROR("jaylink_select_interface() failed: %s.",
+		LOG_ERROR("jaylink_select_interface() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_JTAG_INIT_FAILED;
 	}
@@ -436,7 +424,7 @@ static int jlink_register(void)
 	ret = jaylink_register(devh, &conn, connlist, &count);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_register() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_register() failed: %s", jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
@@ -451,7 +439,7 @@ static int jlink_register(void)
 
 	if (!handle_found) {
 		LOG_ERROR("Registration failed: maximum number of connections on the "
-			"device reached.");
+			"device reached");
 		return ERROR_FAIL;
 	}
 
@@ -474,13 +462,13 @@ static bool adjust_swd_buffer_size(void)
 	ret = jaylink_get_free_memory(devh, &tmp);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_free_memory() failed: %s.",
+		LOG_ERROR("jaylink_get_free_memory() failed: %s",
 			jaylink_strerror(ret));
 		return false;
 	}
 
 	if (tmp < 143) {
-		LOG_ERROR("Not enough free device internal memory: %" PRIu32 " bytes.", tmp);
+		LOG_ERROR("Not enough free device internal memory: %" PRIu32 " bytes", tmp);
 		return false;
 	}
 
@@ -488,7 +476,7 @@ static bool adjust_swd_buffer_size(void)
 
 	if (tmp != swd_buffer_size) {
 		swd_buffer_size = tmp;
-		LOG_DEBUG("Adjusted SWD transaction buffer size to %u bytes.",
+		LOG_DEBUG("Adjusted SWD transaction buffer size to %u bytes",
 			swd_buffer_size);
 	}
 
@@ -541,12 +529,12 @@ static bool jlink_usb_location_equal(struct jaylink_device *dev)
 	if (retval == JAYLINK_ERR_NOT_SUPPORTED) {
 		return false;
 	} else if (retval != JAYLINK_OK) {
-		LOG_WARNING("jaylink_device_get_usb_bus_ports() failed: %s.",
+		LOG_WARNING("jaylink_device_get_usb_bus_ports() failed: %s",
 			jaylink_strerror(retval));
 		return false;
 	}
 
-	equal = jtag_usb_location_equal(bus, ports,	num_ports);
+	equal = adapter_usb_location_equal(bus, ports, num_ports);
 	free(ports);
 
 	return equal;
@@ -557,7 +545,7 @@ static int jlink_open_device(uint32_t ifaces, bool *found_device)
 {
 	int ret = jaylink_discovery_scan(jayctx, ifaces);
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_discovery_scan() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_discovery_scan() failed: %s", jaylink_strerror(ret));
 		jaylink_exit(jayctx);
 		return ERROR_JTAG_INIT_FAILED;
 	}
@@ -567,15 +555,29 @@ static int jlink_open_device(uint32_t ifaces, bool *found_device)
 	ret = jaylink_get_devices(jayctx, &devs, &num_devices);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_devices() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_get_devices() failed: %s", jaylink_strerror(ret));
 		jaylink_exit(jayctx);
 		return ERROR_JTAG_INIT_FAILED;
 	}
 
-	use_usb_location = (jtag_usb_get_location() != NULL);
+	use_usb_location = !!adapter_usb_get_location();
 
 	if (!use_serial_number && !use_usb_address && !use_usb_location && num_devices > 1) {
-		LOG_ERROR("Multiple devices found, specify the desired device.");
+		LOG_ERROR("Multiple devices found, specify the desired device");
+		LOG_INFO("Found devices:");
+		for (size_t i = 0; devs[i]; i++) {
+			uint32_t serial;
+			ret = jaylink_device_get_serial_number(devs[i], &serial);
+			if (ret == JAYLINK_ERR_NOT_AVAILABLE) {
+				continue;
+			} else if (ret != JAYLINK_OK) {
+				LOG_WARNING("jaylink_device_get_serial_number() failed: %s",
+					jaylink_strerror(ret));
+				continue;
+			}
+			LOG_INFO("Device %zu serial: %" PRIu32, i, serial);
+		}
+
 		jaylink_free_devices(devs, true);
 		jaylink_exit(jayctx);
 		return ERROR_JTAG_INIT_FAILED;
@@ -593,7 +595,7 @@ static int jlink_open_device(uint32_t ifaces, bool *found_device)
 			if (ret == JAYLINK_ERR_NOT_AVAILABLE) {
 				continue;
 			} else if (ret != JAYLINK_OK) {
-				LOG_WARNING("jaylink_device_get_serial_number() failed: %s.",
+				LOG_WARNING("jaylink_device_get_serial_number() failed: %s",
 					jaylink_strerror(ret));
 				continue;
 			}
@@ -609,7 +611,7 @@ static int jlink_open_device(uint32_t ifaces, bool *found_device)
 			if (ret == JAYLINK_ERR_NOT_SUPPORTED) {
 				continue;
 			} else if (ret != JAYLINK_OK) {
-				LOG_WARNING("jaylink_device_get_usb_address() failed: %s.",
+				LOG_WARNING("jaylink_device_get_usb_address() failed: %s",
 					jaylink_strerror(ret));
 				continue;
 			}
@@ -628,7 +630,7 @@ static int jlink_open_device(uint32_t ifaces, bool *found_device)
 			break;
 		}
 
-		LOG_ERROR("Failed to open device: %s.", jaylink_strerror(ret));
+		LOG_ERROR("Failed to open device: %s", jaylink_strerror(ret));
 	}
 
 	jaylink_free_devices(devs, true);
@@ -644,28 +646,45 @@ static int jlink_init(void)
 	struct jaylink_hardware_status hwstatus;
 	size_t length;
 
-	LOG_DEBUG("Using libjaylink %s (compiled with %s).",
+	LOG_DEBUG("Using libjaylink %s (compiled with %s)",
 		jaylink_version_package_get_string(), JAYLINK_VERSION_PACKAGE_STRING);
 
 	if (!jaylink_library_has_cap(JAYLINK_CAP_HIF_USB) && use_usb_address) {
-		LOG_ERROR("J-Link driver does not support USB devices.");
+		LOG_ERROR("J-Link driver does not support USB devices");
 		return ERROR_JTAG_INIT_FAILED;
 	}
 
 	ret = jaylink_init(&jayctx);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_init() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_init() failed: %s", jaylink_strerror(ret));
 		return ERROR_JTAG_INIT_FAILED;
 	}
 
 	ret = jaylink_log_set_callback(jayctx, &jaylink_log_handler, NULL);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_log_set_callback() failed: %s.",
+		LOG_ERROR("jaylink_log_set_callback() failed: %s",
 			jaylink_strerror(ret));
 		jaylink_exit(jayctx);
 		return ERROR_JTAG_INIT_FAILED;
+	}
+
+	const char *serial = adapter_get_required_serial();
+	if (serial) {
+		ret = jaylink_parse_serial_number(serial, &serial_number);
+		if (ret == JAYLINK_ERR) {
+			LOG_ERROR("Invalid serial number: %s", serial);
+			jaylink_exit(jayctx);
+			return ERROR_JTAG_INIT_FAILED;
+		}
+		if (ret != JAYLINK_OK) {
+			LOG_ERROR("jaylink_parse_serial_number() failed: %s", jaylink_strerror(ret));
+			jaylink_exit(jayctx);
+			return ERROR_JTAG_INIT_FAILED;
+		}
+		use_serial_number = true;
+		use_usb_address = false;
 	}
 
 	bool found_device;
@@ -680,7 +699,7 @@ static int jlink_init(void)
 	}
 
 	if (!found_device) {
-		LOG_ERROR("No J-Link device found.");
+		LOG_ERROR("No J-Link device found");
 		jaylink_exit(jayctx);
 		return ERROR_JTAG_INIT_FAILED;
 	}
@@ -693,7 +712,7 @@ static int jlink_init(void)
 	ret = jaylink_get_firmware_version(devh, &firmware_version, &length);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_firmware_version() failed: %s.",
+		LOG_ERROR("jaylink_get_firmware_version() failed: %s",
 			jaylink_strerror(ret));
 		jaylink_close(devh);
 		jaylink_exit(jayctx);
@@ -702,14 +721,14 @@ static int jlink_init(void)
 		LOG_INFO("%s", firmware_version);
 		free(firmware_version);
 	} else {
-		LOG_WARNING("Device responds empty firmware version string.");
+		LOG_WARNING("Device responds empty firmware version string");
 	}
 
 	memset(caps, 0, JAYLINK_DEV_EXT_CAPS_SIZE);
 	ret = jaylink_get_caps(devh, caps);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_caps() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_get_caps() failed: %s", jaylink_strerror(ret));
 		jaylink_close(devh);
 		jaylink_exit(jayctx);
 		return ERROR_JTAG_INIT_FAILED;
@@ -719,7 +738,7 @@ static int jlink_init(void)
 		ret = jaylink_get_extended_caps(devh, caps);
 
 		if (ret != JAYLINK_OK) {
-			LOG_ERROR("jaylink_get_extended_caps() failed:  %s.",
+			LOG_ERROR("jaylink_get_extended_caps() failed:  %s",
 				jaylink_strerror(ret));
 			jaylink_close(devh);
 			jaylink_exit(jayctx);
@@ -733,7 +752,7 @@ static int jlink_init(void)
 		ret = jaylink_get_hardware_version(devh, &hwver);
 
 		if (ret != JAYLINK_OK) {
-			LOG_ERROR("Failed to retrieve hardware version: %s.",
+			LOG_ERROR("Failed to retrieve hardware version: %s",
 				jaylink_strerror(ret));
 			jaylink_close(devh);
 			jaylink_exit(jayctx);
@@ -762,7 +781,7 @@ static int jlink_init(void)
 
 	if (jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
 		if (!read_device_config(&config)) {
-			LOG_ERROR("Failed to read device configuration data.");
+			LOG_ERROR("Failed to read device configuration data");
 			jaylink_close(devh);
 			jaylink_exit(jayctx);
 			return ERROR_JTAG_INIT_FAILED;
@@ -774,7 +793,7 @@ static int jlink_init(void)
 	ret = jaylink_get_hardware_status(devh, &hwstatus);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_hardware_status() failed: %s.",
+		LOG_ERROR("jaylink_get_hardware_status() failed: %s",
 			jaylink_strerror(ret));
 		jaylink_close(devh);
 		jaylink_exit(jayctx);
@@ -810,7 +829,7 @@ static int jlink_init(void)
 	jtag_sleep(3000);
 	jlink_tap_init();
 
-	jlink_speed(jtag_get_speed_khz());
+	jlink_speed(adapter_get_speed_khz());
 
 	if (iface == JAYLINK_TIF_JTAG) {
 		/*
@@ -836,14 +855,14 @@ static int jlink_quit(void)
 		ret = jaylink_swo_stop(devh);
 
 		if (ret != JAYLINK_OK)
-			LOG_ERROR("jaylink_swo_stop() failed: %s.", jaylink_strerror(ret));
+			LOG_ERROR("jaylink_swo_stop() failed: %s", jaylink_strerror(ret));
 	}
 
 	if (jaylink_has_cap(caps, JAYLINK_DEV_CAP_REGISTER)) {
 		ret = jaylink_unregister(devh, &conn, connlist, &count);
 
 		if (ret != JAYLINK_OK)
-			LOG_ERROR("jaylink_unregister() failed: %s.",
+			LOG_ERROR("jaylink_unregister() failed: %s",
 				jaylink_strerror(ret));
 	}
 
@@ -856,7 +875,7 @@ static int jlink_quit(void)
 /***************************************************************************/
 /* Queue command implementations */
 
-static void jlink_end_state(tap_state_t state)
+static void jlink_end_state(enum tap_state state)
 {
 	if (tap_is_state_stable(state))
 		tap_set_end_state(state);
@@ -880,18 +899,17 @@ static void jlink_state_move(void)
 	tap_set_state(tap_get_end_state());
 }
 
-static void jlink_path_move(int num_states, tap_state_t *path)
+static void jlink_path_move(unsigned int num_states, enum tap_state *path)
 {
-	int i;
 	uint8_t tms = 0xff;
 
-	for (i = 0; i < num_states; i++) {
+	for (unsigned int i = 0; i < num_states; i++) {
 		if (path[i] == tap_state_transition(tap_get_state(), false))
 			jlink_clock_data(NULL, 0, NULL, 0, NULL, 0, 1);
 		else if (path[i] == tap_state_transition(tap_get_state(), true))
 			jlink_clock_data(NULL, 0, &tms, 0, NULL, 0, 1);
 		else {
-			LOG_ERROR("BUG: %s -> %s isn't a valid TAP transition.",
+			LOG_ERROR("BUG: %s -> %s isn't a valid TAP transition",
 				tap_state_name(tap_get_state()), tap_state_name(path[i]));
 			exit(-1);
 		}
@@ -902,19 +920,17 @@ static void jlink_path_move(int num_states, tap_state_t *path)
 	tap_set_end_state(tap_get_state());
 }
 
-static void jlink_stableclocks(int num_cycles)
+static void jlink_stableclocks(unsigned int num_cycles)
 {
-	int i;
-
 	uint8_t tms = tap_get_state() == TAP_RESET;
 	/* Execute num_cycles. */
-	for (i = 0; i < num_cycles; i++)
+	for (unsigned int i = 0; i < num_cycles; i++)
 		jlink_clock_data(NULL, 0, &tms, 0, NULL, 0, 1);
 }
 
-static void jlink_runtest(int num_cycles)
+static void jlink_runtest(unsigned int num_cycles)
 {
-	tap_state_t saved_end_state = tap_get_end_state();
+	enum tap_state saved_end_state = tap_get_end_state();
 
 	/* Only do a state_move when we're not already in IDLE. */
 	if (tap_get_state() != TAP_IDLE) {
@@ -934,7 +950,7 @@ static void jlink_runtest(int num_cycles)
 
 static void jlink_reset(int trst, int srst)
 {
-	LOG_DEBUG("TRST: %i, SRST: %i.", trst, srst);
+	LOG_DEBUG("TRST: %i, SRST: %i", trst, srst);
 
 	/* Signals are active low. */
 	if (srst == 0)
@@ -959,53 +975,19 @@ static int jlink_reset_safe(int trst, int srst)
 
 COMMAND_HANDLER(jlink_usb_command)
 {
-	int tmp;
-
-	if (CMD_ARGC != 1) {
-		command_print(CMD, "Need exactly one argument for jlink usb.");
+	if (CMD_ARGC != 1)
 		return ERROR_COMMAND_SYNTAX_ERROR;
-	}
 
-	if (sscanf(CMD_ARGV[0], "%i", &tmp) != 1) {
-		command_print(CMD, "Invalid USB address: %s.", CMD_ARGV[0]);
-		return ERROR_FAIL;
-	}
+	unsigned int tmp;
+	COMMAND_PARSE_NUMBER(uint, CMD_ARGV[0], tmp);
 
-	if (tmp < JAYLINK_USB_ADDRESS_0 || tmp > JAYLINK_USB_ADDRESS_3) {
-		command_print(CMD, "Invalid USB address: %s.", CMD_ARGV[0]);
-		return ERROR_FAIL;
+	if (tmp > JAYLINK_USB_ADDRESS_3) {
+		command_print(CMD, "Invalid USB address: %s", CMD_ARGV[0]);
+		return ERROR_COMMAND_ARGUMENT_INVALID;
 	}
 
 	usb_address = tmp;
-
-	use_serial_number = false;
 	use_usb_address = true;
-
-	return ERROR_OK;
-}
-
-COMMAND_HANDLER(jlink_serial_command)
-{
-	int ret;
-
-	if (CMD_ARGC != 1) {
-		command_print(CMD, "Need exactly one argument for jlink serial.");
-		return ERROR_COMMAND_SYNTAX_ERROR;
-	}
-
-	ret = jaylink_parse_serial_number(CMD_ARGV[0], &serial_number);
-
-	if (ret == JAYLINK_ERR) {
-		command_print(CMD, "Invalid serial number: %s.", CMD_ARGV[0]);
-		return ERROR_FAIL;
-	} else if (ret != JAYLINK_OK) {
-		command_print(CMD, "jaylink_parse_serial_number() failed: %s.",
-			jaylink_strerror(ret));
-		return ERROR_FAIL;
-	}
-
-	use_serial_number = true;
-	use_usb_address = false;
 
 	return ERROR_OK;
 }
@@ -1018,7 +1000,7 @@ COMMAND_HANDLER(jlink_handle_hwstatus_command)
 	ret = jaylink_get_hardware_status(devh, &status);
 
 	if (ret != JAYLINK_OK) {
-		command_print(CMD, "jaylink_get_hardware_status() failed: %s.",
+		command_print(CMD, "jaylink_get_hardware_status() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
@@ -1031,7 +1013,7 @@ COMMAND_HANDLER(jlink_handle_hwstatus_command)
 		status.tres, status.trst);
 
 	if (status.target_voltage < 1500)
-		command_print(CMD, "Target voltage too low. Check target power.");
+		command_print(CMD, "Target voltage too low. Check target power");
 
 	return ERROR_OK;
 }
@@ -1043,60 +1025,56 @@ COMMAND_HANDLER(jlink_handle_free_memory_command)
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_GET_FREE_MEMORY)) {
 		command_print(CMD, "Retrieval of free memory is not supported by "
-			"the device.");
+			"the device");
 		return ERROR_OK;
 	}
 
 	ret = jaylink_get_free_memory(devh, &tmp);
 
 	if (ret != JAYLINK_OK) {
-		command_print(CMD, "jaylink_get_free_memory() failed: %s.",
+		command_print(CMD, "jaylink_get_free_memory() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
-	command_print(CMD, "Device has %" PRIu32 " bytes of free memory.", tmp);
+	command_print(CMD, "Device has %" PRIu32 " bytes of free memory", tmp);
 
 	return ERROR_OK;
 }
 
 COMMAND_HANDLER(jlink_handle_jlink_jtag_command)
 {
-	int tmp;
-	int version;
-
 	if (!CMD_ARGC) {
+		unsigned int version;
+
 		switch (jtag_command_version) {
-			case JAYLINK_JTAG_VERSION_2:
-				version = 2;
-				break;
-			case JAYLINK_JTAG_VERSION_3:
-				version = 3;
-				break;
-			default:
-				return ERROR_FAIL;
+		case JAYLINK_JTAG_VERSION_2:
+			version = 2;
+			break;
+		case JAYLINK_JTAG_VERSION_3:
+			version = 3;
+			break;
+		default:
+			return ERROR_FAIL;
 		}
 
-		command_print(CMD, "JTAG command version: %i", version);
+		command_print(CMD, "JTAG command version: %u", version);
 	} else if (CMD_ARGC == 1) {
-		if (sscanf(CMD_ARGV[0], "%i", &tmp) != 1) {
-			command_print(CMD, "Invalid argument: %s.", CMD_ARGV[0]);
-			return ERROR_COMMAND_SYNTAX_ERROR;
-		}
+		uint8_t tmp;
+		COMMAND_PARSE_NUMBER(u8, CMD_ARGV[0], tmp);
 
 		switch (tmp) {
-			case 2:
-				jtag_command_version = JAYLINK_JTAG_VERSION_2;
-				break;
-			case 3:
-				jtag_command_version = JAYLINK_JTAG_VERSION_3;
-				break;
-			default:
-				command_print(CMD, "Invalid argument: %s.", CMD_ARGV[0]);
-				return ERROR_COMMAND_SYNTAX_ERROR;
+		case 2:
+			jtag_command_version = JAYLINK_JTAG_VERSION_2;
+			break;
+		case 3:
+			jtag_command_version = JAYLINK_JTAG_VERSION_3;
+			break;
+		default:
+			command_print(CMD, "Invalid argument: %s", CMD_ARGV[0]);
+			return ERROR_COMMAND_ARGUMENT_INVALID;
 		}
 	} else {
-		command_print(CMD, "Need exactly one argument for jlink jtag.");
 		return ERROR_COMMAND_SYNTAX_ERROR;
 	}
 
@@ -1105,34 +1083,36 @@ COMMAND_HANDLER(jlink_handle_jlink_jtag_command)
 
 COMMAND_HANDLER(jlink_handle_target_power_command)
 {
-	int ret;
-	int enable;
-
-	if (CMD_ARGC != 1) {
-		command_print(CMD, "Need exactly one argument for jlink "
-			"targetpower.");
+	if (CMD_ARGC > 1)
 		return ERROR_COMMAND_SYNTAX_ERROR;
-	}
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_SET_TARGET_POWER)) {
 		command_print(CMD, "Target power supply is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
-	if (!strcmp(CMD_ARGV[0], "on")) {
-		enable = true;
-	} else if (!strcmp(CMD_ARGV[0], "off")) {
-		enable = false;
-	} else {
-		command_print(CMD, "Invalid argument: %s.", CMD_ARGV[0]);
-		return ERROR_FAIL;
+	if (!CMD_ARGC) {
+		uint32_t state;
+		int ret = jaylink_get_hardware_info(devh, JAYLINK_HW_INFO_TARGET_POWER,
+			&state);
+
+		if (ret != JAYLINK_OK) {
+			command_print(CMD, "Failed to retrieve target power state");
+			return ERROR_FAIL;
+		}
+
+		command_print(CMD, "%d", (bool)state);
+		return ERROR_OK;
 	}
 
-	ret = jaylink_set_target_power(devh, enable);
+	bool enable;
+	COMMAND_PARSE_ON_OFF(CMD_ARGV[0], enable);
+
+	int ret = jaylink_set_target_power(devh, enable);
 
 	if (ret != JAYLINK_OK) {
-		command_print(CMD, "jaylink_set_target_power() failed: %s.",
+		command_print(CMD, "jaylink_set_target_power() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
@@ -1239,7 +1219,7 @@ static int poll_trace(uint8_t *buf, size_t *size)
 	ret = jaylink_swo_read(devh, buf, &length);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_swo_read() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_swo_read() failed: %s", jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
@@ -1259,7 +1239,7 @@ static uint32_t calculate_trace_buffer_size(void)
 	ret = jaylink_get_free_memory(devh, &tmp);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_get_free_memory() failed: %s.",
+		LOG_ERROR("jaylink_get_free_memory() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
@@ -1333,14 +1313,14 @@ static int config_trace(bool enabled, enum tpiu_pin_protocol pin_protocol,
 		if (!enabled)
 			return ERROR_OK;
 
-		LOG_ERROR("Trace capturing is not supported by the device.");
+		LOG_ERROR("Trace capturing is not supported by the device");
 		return ERROR_FAIL;
 	}
 
 	ret = jaylink_swo_stop(devh);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_swo_stop() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_swo_stop() failed: %s", jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
@@ -1356,21 +1336,21 @@ static int config_trace(bool enabled, enum tpiu_pin_protocol pin_protocol,
 	}
 
 	if (pin_protocol != TPIU_PIN_PROTOCOL_ASYNC_UART) {
-		LOG_ERROR("Selected pin protocol is not supported.");
+		LOG_ERROR("Selected pin protocol is not supported");
 		return ERROR_FAIL;
 	}
 
 	buffer_size = calculate_trace_buffer_size();
 
 	if (!buffer_size) {
-		LOG_ERROR("Not enough free device memory to start trace capturing.");
+		LOG_ERROR("Not enough free device memory to start trace capturing");
 		return ERROR_FAIL;
 	}
 
 	ret = jaylink_swo_get_speeds(devh, JAYLINK_SWO_MODE_UART, &speed);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_swo_get_speeds() failed: %s.",
+		LOG_ERROR("jaylink_swo_get_speeds() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
@@ -1381,49 +1361,49 @@ static int config_trace(bool enabled, enum tpiu_pin_protocol pin_protocol,
 		max_freq = speed.freq / speed.min_div;
 
 		if (*trace_freq > max_freq) {
-			LOG_INFO("Given SWO frequency too high, using %" PRIu32 " Hz instead.",
+			LOG_INFO("Given SWO frequency too high, using %" PRIu32 " Hz instead",
 				max_freq);
 			*trace_freq = max_freq;
 		} else if (*trace_freq < min_freq) {
-			LOG_INFO("Given SWO frequency too low, using %" PRIu32 " Hz instead.",
+			LOG_INFO("Given SWO frequency too low, using %" PRIu32 " Hz instead",
 				min_freq);
 			*trace_freq = min_freq;
 		} else if (*trace_freq != speed.freq / divider) {
 			*trace_freq = speed.freq / divider;
 
 			LOG_INFO("Given SWO frequency is not supported by the device, "
-				"using %u Hz instead.", *trace_freq);
+				"using %u Hz instead", *trace_freq);
 		}
 
 		if (!calculate_swo_prescaler(traceclkin_freq, *trace_freq,
 				prescaler)) {
 			LOG_ERROR("SWO frequency is not suitable. Please choose a "
-				"different frequency or use auto-detection.");
+				"different frequency or use auto-detection");
 			return ERROR_FAIL;
 		}
 	} else {
-		LOG_INFO("Trying to auto-detect SWO frequency.");
+		LOG_INFO("Trying to auto-detect SWO frequency");
 
 		if (!detect_swo_freq_and_prescaler(speed, traceclkin_freq, trace_freq,
 				prescaler)) {
 			LOG_ERROR("Maximum permitted frequency deviation of %.02f %% "
-				"could not be achieved.", SWO_MAX_FREQ_DEV);
-			LOG_ERROR("Auto-detection of SWO frequency failed.");
+				"could not be achieved", SWO_MAX_FREQ_DEV);
+			LOG_ERROR("Auto-detection of SWO frequency failed");
 			return ERROR_FAIL;
 		}
 
-		LOG_INFO("Using SWO frequency of %u Hz.", *trace_freq);
+		LOG_INFO("Using SWO frequency of %u Hz", *trace_freq);
 	}
 
 	ret = jaylink_swo_start(devh, JAYLINK_SWO_MODE_UART, *trace_freq,
 		buffer_size);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_start_swo() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_start_swo() failed: %s", jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
-	LOG_DEBUG("Using %" PRIu32 " bytes device memory for trace capturing.",
+	LOG_DEBUG("Using %" PRIu32 " bytes device memory for trace capturing",
 		buffer_size);
 
 	/*
@@ -1438,31 +1418,25 @@ static int config_trace(bool enabled, enum tpiu_pin_protocol pin_protocol,
 
 COMMAND_HANDLER(jlink_handle_config_usb_address_command)
 {
-	uint8_t tmp;
-
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
 		command_print(CMD, "Reading configuration is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!CMD_ARGC) {
 		show_config_usb_address(CMD);
 	} else if (CMD_ARGC == 1) {
-		if (sscanf(CMD_ARGV[0], "%" SCNd8, &tmp) != 1) {
-			command_print(CMD, "Invalid USB address: %s.", CMD_ARGV[0]);
-			return ERROR_FAIL;
-		}
+		uint8_t tmp;
+		COMMAND_PARSE_NUMBER(u8, CMD_ARGV[0], tmp);
 
 		if (tmp > JAYLINK_USB_ADDRESS_3) {
-			command_print(CMD, "Invalid USB address: %u.", tmp);
-			return ERROR_FAIL;
+			command_print(CMD, "Invalid USB address: %u", tmp);
+			return ERROR_COMMAND_ARGUMENT_INVALID;
 		}
 
 		tmp_config.usb_address = tmp;
 	} else {
-		command_print(CMD, "Need exactly one argument for jlink config "
-			"usb.");
 		return ERROR_COMMAND_SYNTAX_ERROR;
 	}
 
@@ -1475,13 +1449,13 @@ COMMAND_HANDLER(jlink_handle_config_target_power_command)
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
 		command_print(CMD, "Reading configuration is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_SET_TARGET_POWER)) {
 		command_print(CMD, "Target power supply is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
@@ -1493,14 +1467,12 @@ COMMAND_HANDLER(jlink_handle_config_target_power_command)
 		} else if (!strcmp(CMD_ARGV[0], "off")) {
 			enable = false;
 		} else {
-			command_print(CMD, "Invalid argument: %s.", CMD_ARGV[0]);
-			return ERROR_FAIL;
+			command_print(CMD, "Invalid argument: %s", CMD_ARGV[0]);
+			return ERROR_COMMAND_ARGUMENT_INVALID;
 		}
 
 		tmp_config.target_power = enable;
 	} else {
-		command_print(CMD, "Need exactly one argument for jlink config "
-			"targetpower.");
 		return ERROR_COMMAND_SYNTAX_ERROR;
 	}
 
@@ -1516,13 +1488,13 @@ COMMAND_HANDLER(jlink_handle_config_mac_address_command)
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
 		command_print(CMD, "Reading configuration is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_ETHERNET)) {
 		command_print(CMD, "Ethernet connectivity is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
@@ -1533,8 +1505,8 @@ COMMAND_HANDLER(jlink_handle_config_mac_address_command)
 
 		if ((strlen(str) != 17) || (str[2] != ':' || str[5] != ':' ||
 				str[8] != ':' || str[11] != ':' || str[14] != ':')) {
-			command_print(CMD, "Invalid MAC address format.");
-			return ERROR_COMMAND_SYNTAX_ERROR;
+			command_print(CMD, "Invalid MAC address format");
+			return ERROR_COMMAND_ARGUMENT_INVALID;
 		}
 
 		for (i = 5; i >= 0; i--) {
@@ -1543,19 +1515,17 @@ COMMAND_HANDLER(jlink_handle_config_mac_address_command)
 		}
 
 		if (!(addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5])) {
-			command_print(CMD, "Invalid MAC address: zero address.");
-			return ERROR_COMMAND_SYNTAX_ERROR;
+			command_print(CMD, "Invalid MAC address: zero address");
+			return ERROR_COMMAND_ARGUMENT_INVALID;
 		}
 
 		if (!(0x01 & addr[0])) {
-			command_print(CMD, "Invalid MAC address: multicast address.");
-			return ERROR_COMMAND_SYNTAX_ERROR;
+			command_print(CMD, "Invalid MAC address: multicast address");
+			return ERROR_COMMAND_ARGUMENT_INVALID;
 		}
 
 		memcpy(tmp_config.mac_address, addr, sizeof(addr));
 	} else {
-		command_print(CMD, "Need exactly one argument for jlink config "
-			" mac.");
 		return ERROR_COMMAND_SYNTAX_ERROR;
 	}
 
@@ -1604,33 +1574,39 @@ COMMAND_HANDLER(jlink_handle_config_ip_address_command)
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
 		command_print(CMD, "Reading configuration is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_ETHERNET)) {
 		command_print(CMD, "Ethernet connectivity is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!CMD_ARGC) {
 		show_config_ip_address(CMD);
 	} else {
-		if (!string_to_ip(CMD_ARGV[0], ip_address, &i))
-			return ERROR_COMMAND_SYNTAX_ERROR;
+		if (!string_to_ip(CMD_ARGV[0], ip_address, &i)) {
+			command_print(CMD, "invalid IPv4 address");
+			return ERROR_COMMAND_ARGUMENT_INVALID;
+		}
 
 		len = strlen(CMD_ARGV[0]);
 
 		/* Check for format A.B.C.D/E. */
 		if (i < len) {
-			if (CMD_ARGV[0][i] != '/')
-				return ERROR_COMMAND_SYNTAX_ERROR;
+			if (CMD_ARGV[0][i] != '/') {
+				command_print(CMD, "missing network mask");
+				return ERROR_COMMAND_ARGUMENT_INVALID;
+			}
 
 			COMMAND_PARSE_NUMBER(u8, CMD_ARGV[0] + i + 1, subnet_bits);
 		} else if (CMD_ARGC > 1) {
-			if (!string_to_ip(CMD_ARGV[1], (uint8_t *)&subnet_mask, &i))
-				return ERROR_COMMAND_SYNTAX_ERROR;
+			if (!string_to_ip(CMD_ARGV[1], (uint8_t *)&subnet_mask, &i)) {
+				command_print(CMD, "invalid subnet mask");
+				return ERROR_COMMAND_ARGUMENT_INVALID;
+			}
 		}
 
 		if (!subnet_mask)
@@ -1661,44 +1637,44 @@ COMMAND_HANDLER(jlink_handle_config_write_command)
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
 		command_print(CMD, "Reading configuration is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_WRITE_CONFIG)) {
 		command_print(CMD, "Writing configuration is not supported by the "
-			"device.");
+			"device");
 		return ERROR_OK;
 	}
 
 	if (!memcmp(&config, &tmp_config, sizeof(struct device_config))) {
 		command_print(CMD, "Operation not performed due to no changes in "
-			"the configuration.");
+			"the configuration");
 		return ERROR_OK;
 	}
 
 	ret = jaylink_write_raw_config(devh, (const uint8_t *)&tmp_config);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_write_raw_config() failed: %s.",
+		LOG_ERROR("jaylink_write_raw_config() failed: %s",
 			jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
 	if (!read_device_config(&config)) {
-		LOG_ERROR("Failed to read device configuration for verification.");
+		LOG_ERROR("Failed to read device configuration for verification");
 		return ERROR_FAIL;
 	}
 
 	if (memcmp(&config, &tmp_config, sizeof(struct device_config))) {
 		LOG_ERROR("Verification of device configuration failed. Please check "
-			"your device.");
+			"your device");
 		return ERROR_FAIL;
 	}
 
 	memcpy(&tmp_config, &config, sizeof(struct device_config));
 	command_print(CMD, "The new device configuration applies after power "
-		"cycling the J-Link device.");
+		"cycling the J-Link device");
 
 	return ERROR_OK;
 }
@@ -1706,7 +1682,7 @@ COMMAND_HANDLER(jlink_handle_config_write_command)
 COMMAND_HANDLER(jlink_handle_config_command)
 {
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_READ_CONFIG)) {
-		command_print(CMD, "Device doesn't support reading configuration.");
+		command_print(CMD, "Device doesn't support reading configuration");
 		return ERROR_OK;
 	}
 
@@ -1729,7 +1705,7 @@ COMMAND_HANDLER(jlink_handle_emucom_write_command)
 		return ERROR_COMMAND_SYNTAX_ERROR;
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_EMUCOM)) {
-		LOG_ERROR("Device does not support EMUCOM.");
+		LOG_ERROR("Device does not support EMUCOM");
 		return ERROR_FAIL;
 	}
 
@@ -1738,21 +1714,21 @@ COMMAND_HANDLER(jlink_handle_emucom_write_command)
 	tmp = strlen(CMD_ARGV[1]);
 
 	if (tmp % 2 != 0) {
-		LOG_ERROR("Data must be encoded as hexadecimal pairs.");
+		LOG_ERROR("Data must be encoded as hexadecimal pairs");
 		return ERROR_COMMAND_ARGUMENT_INVALID;
 	}
 
 	buf = malloc(tmp / 2);
 
 	if (!buf) {
-		LOG_ERROR("Failed to allocate buffer.");
+		LOG_ERROR("Failed to allocate buffer");
 		return ERROR_FAIL;
 	}
 
 	dummy = unhexify(buf, CMD_ARGV[1], tmp / 2);
 
 	if (dummy != (tmp / 2)) {
-		LOG_ERROR("Data must be encoded as hexadecimal pairs.");
+		LOG_ERROR("Data must be encoded as hexadecimal pairs");
 		free(buf);
 		return ERROR_COMMAND_ARGUMENT_INVALID;
 	}
@@ -1763,15 +1739,15 @@ COMMAND_HANDLER(jlink_handle_emucom_write_command)
 	free(buf);
 
 	if (ret == JAYLINK_ERR_DEV_NOT_SUPPORTED) {
-		LOG_ERROR("Channel not supported by the device.");
+		LOG_ERROR("Channel not supported by the device");
 		return ERROR_FAIL;
 	} else if (ret != JAYLINK_OK) {
-		LOG_ERROR("Failed to write to channel: %s.", jaylink_strerror(ret));
+		LOG_ERROR("Failed to write to channel: %s", jaylink_strerror(ret));
 		return ERROR_FAIL;
 	}
 
 	if (length != (tmp / 2))
-		LOG_WARNING("Only %" PRIu32 " bytes written to the channel.", length);
+		LOG_WARNING("Only %" PRIu32 " bytes written to the channel", length);
 
 	return ERROR_OK;
 }
@@ -1788,7 +1764,7 @@ COMMAND_HANDLER(jlink_handle_emucom_read_command)
 		return ERROR_COMMAND_SYNTAX_ERROR;
 
 	if (!jaylink_has_cap(caps, JAYLINK_DEV_CAP_EMUCOM)) {
-		LOG_ERROR("Device does not support EMUCOM.");
+		LOG_ERROR("Device does not support EMUCOM");
 		return ERROR_FAIL;
 	}
 
@@ -1798,23 +1774,23 @@ COMMAND_HANDLER(jlink_handle_emucom_read_command)
 	buf = malloc(length * 3 + 1);
 
 	if (!buf) {
-		LOG_ERROR("Failed to allocate buffer.");
+		LOG_ERROR("Failed to allocate buffer");
 		return ERROR_FAIL;
 	}
 
 	ret = jaylink_emucom_read(devh, channel, buf, &length);
 
 	if (ret == JAYLINK_ERR_DEV_NOT_SUPPORTED) {
-		LOG_ERROR("Channel is not supported by the device.");
+		LOG_ERROR("Channel is not supported by the device");
 		free(buf);
 		return ERROR_FAIL;
 	} else if (ret == JAYLINK_ERR_DEV_NOT_AVAILABLE) {
 		LOG_ERROR("Channel is not available for the requested amount of data. "
-			"%" PRIu32 " bytes are available.", length);
+			"%" PRIu32 " bytes are available", length);
 		free(buf);
 		return ERROR_FAIL;
 	} else if (ret != JAYLINK_OK) {
-		LOG_ERROR("Failed to read from channel: %s.", jaylink_strerror(ret));
+		LOG_ERROR("Failed to read from channel: %s", jaylink_strerror(ret));
 		free(buf);
 		return ERROR_FAIL;
 	}
@@ -1822,7 +1798,7 @@ COMMAND_HANDLER(jlink_handle_emucom_read_command)
 	tmp = hexify((char *)buf + length, buf, length, 2 * length + 1);
 
 	if (tmp != 2 * length) {
-		LOG_ERROR("Failed to convert data into hexadecimal string.");
+		LOG_ERROR("Failed to convert data into hexadecimal string");
 		free(buf);
 		return ERROR_FAIL;
 	}
@@ -1911,7 +1887,7 @@ static const struct command_registration jlink_subcommand_handlers[] = {
 		.handler = &jlink_handle_target_power_command,
 		.mode = COMMAND_EXEC,
 		.help = "set the target power supply",
-		.usage = "<on|off>"
+		.usage = "[0|1|on|off]"
 	},
 	{
 		.name = "freemem",
@@ -1933,13 +1909,6 @@ static const struct command_registration jlink_subcommand_handlers[] = {
 		.mode = COMMAND_CONFIG,
 		.help = "set the USB address of the device that should be used",
 		.usage = "<0-3>"
-	},
-	{
-		.name = "serial",
-		.handler = &jlink_serial_command,
-		.mode = COMMAND_CONFIG,
-		.help = "set the serial number of the device that should be used",
-		.usage = "<serial number>"
 	},
 	{
 		.name = "config",
@@ -1980,20 +1949,20 @@ static int jlink_swd_init(void)
 
 static void jlink_swd_write_reg(uint8_t cmd, uint32_t value, uint32_t ap_delay_clk)
 {
-	assert(!(cmd & SWD_CMD_RnW));
+	assert(!(cmd & SWD_CMD_RNW));
 	jlink_swd_queue_cmd(cmd, NULL, value, ap_delay_clk);
 }
 
 static void jlink_swd_read_reg(uint8_t cmd, uint32_t *value, uint32_t ap_delay_clk)
 {
-	assert(cmd & SWD_CMD_RnW);
+	assert(cmd & SWD_CMD_RNW);
 	jlink_swd_queue_cmd(cmd, value, 0, ap_delay_clk);
 }
 
 /***************************************************************************/
 /* J-Link tap functions */
 
-static unsigned tap_length;
+static unsigned int tap_length;
 /* In SWD mode use tms buffer for direction control */
 static uint8_t tms_buffer[JLINK_TAP_BUFFER_SIZE];
 static uint8_t tdi_buffer[JLINK_TAP_BUFFER_SIZE];
@@ -2001,15 +1970,15 @@ static uint8_t tdo_buffer[JLINK_TAP_BUFFER_SIZE];
 
 struct pending_scan_result {
 	/** First bit position in tdo_buffer to read. */
-	unsigned first;
+	unsigned int first;
 	/** Number of bits to read. */
-	unsigned length;
+	unsigned int length;
 	/** Location to store the result */
 	void *buffer;
 	/** Offset in the destination buffer */
-	unsigned buffer_offset;
-	/** true if the command has nmo acknowledgement */
-	bool no_ack;
+	unsigned int buffer_offset;
+	/** SWD command */
+	uint8_t swd_cmd;
 };
 
 #define MAX_PENDING_SCAN_RESULTS 256
@@ -2025,13 +1994,13 @@ static void jlink_tap_init(void)
 	memset(tdi_buffer, 0, sizeof(tdi_buffer));
 }
 
-static void jlink_clock_data(const uint8_t *out, unsigned out_offset,
-			     const uint8_t *tms_out, unsigned tms_offset,
-			     uint8_t *in, unsigned in_offset,
-			     unsigned length)
+static void jlink_clock_data(const uint8_t *out, unsigned int out_offset,
+			     const uint8_t *tms_out, unsigned int tms_offset,
+			     uint8_t *in, unsigned int in_offset,
+			     unsigned int length)
 {
 	do {
-		unsigned available_length = JLINK_TAP_BUFFER_SIZE - tap_length / 8;
+		unsigned int available_length = JLINK_TAP_BUFFER_SIZE - tap_length / 8;
 
 		if (!available_length ||
 		    (in && pending_scan_results_length == MAX_PENDING_SCAN_RESULTS)) {
@@ -2043,7 +2012,7 @@ static void jlink_clock_data(const uint8_t *out, unsigned out_offset,
 		struct pending_scan_result *pending_scan_result =
 			&pending_scan_results_buffer[pending_scan_results_length];
 
-		unsigned scan_length = length > available_length ?
+		unsigned int scan_length = length > available_length ?
 			available_length : length;
 
 		if (out)
@@ -2082,7 +2051,7 @@ static int jlink_flush(void)
 		tap_length, jtag_command_version);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_jtag_io() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_jtag_io() failed: %s", jaylink_strerror(ret));
 		jlink_tap_init();
 		return ERROR_JTAG_QUEUE_FAILED;
 	}
@@ -2093,7 +2062,7 @@ static int jlink_flush(void)
 		buf_set_buf(tdo_buffer, p->first, p->buffer,
 			    p->buffer_offset, p->length);
 
-		LOG_DEBUG_IO("Pending scan result, length = %d.", p->length);
+		LOG_DEBUG_IO("Pending scan result, length = %d", p->length);
 	}
 
 	jlink_tap_init();
@@ -2143,7 +2112,7 @@ static int jlink_swd_switch_seq(enum swd_special_seq seq)
 
 	switch (seq) {
 		case LINE_RESET:
-			LOG_DEBUG("SWD line reset");
+			LOG_DEBUG_IO("SWD line reset");
 			s = swd_seq_line_reset;
 			s_len = swd_seq_line_reset_len;
 			break;
@@ -2152,23 +2121,33 @@ static int jlink_swd_switch_seq(enum swd_special_seq seq)
 			s = swd_seq_jtag_to_swd;
 			s_len = swd_seq_jtag_to_swd_len;
 			break;
+		case JTAG_TO_DORMANT:
+			LOG_DEBUG("JTAG-to-DORMANT");
+			s = swd_seq_jtag_to_dormant;
+			s_len = swd_seq_jtag_to_dormant_len;
+			break;
 		case SWD_TO_JTAG:
 			LOG_DEBUG("SWD-to-JTAG");
 			s = swd_seq_swd_to_jtag;
 			s_len = swd_seq_swd_to_jtag_len;
-			break;
-		case DORMANT_TO_SWD:
-			LOG_DEBUG("DORMANT-to-SWD");
-			s = swd_seq_dormant_to_swd;
-			s_len = swd_seq_dormant_to_swd_len;
 			break;
 		case SWD_TO_DORMANT:
 			LOG_DEBUG("SWD-to-DORMANT");
 			s = swd_seq_swd_to_dormant;
 			s_len = swd_seq_swd_to_dormant_len;
 			break;
+		case DORMANT_TO_SWD:
+			LOG_DEBUG("DORMANT-to-SWD");
+			s = swd_seq_dormant_to_swd;
+			s_len = swd_seq_dormant_to_swd_len;
+			break;
+		case DORMANT_TO_JTAG:
+			LOG_DEBUG("DORMANT-to-JTAG");
+			s = swd_seq_dormant_to_jtag;
+			s_len = swd_seq_dormant_to_jtag_len;
+			break;
 		default:
-			LOG_ERROR("Sequence %d not supported.", seq);
+			LOG_ERROR("Sequence %d not supported", seq);
 			return ERROR_FAIL;
 	}
 
@@ -2182,10 +2161,10 @@ static int jlink_swd_run_queue(void)
 	int i;
 	int ret;
 
-	LOG_DEBUG("Executing %d queued transactions.", pending_scan_results_length);
+	LOG_DEBUG_IO("Executing %d queued transactions", pending_scan_results_length);
 
 	if (queued_retval != ERROR_OK) {
-		LOG_DEBUG("Skipping due to previous errors: %d.", queued_retval);
+		LOG_DEBUG("Skipping due to previous errors: %d", queued_retval);
 		goto skip;
 	}
 
@@ -2198,26 +2177,25 @@ static int jlink_swd_run_queue(void)
 	ret = jaylink_swd_io(devh, tms_buffer, tdi_buffer, tdo_buffer, tap_length);
 
 	if (ret != JAYLINK_OK) {
-		LOG_ERROR("jaylink_swd_io() failed: %s.", jaylink_strerror(ret));
+		LOG_ERROR("jaylink_swd_io() failed: %s", jaylink_strerror(ret));
 		goto skip;
 	}
 
 	for (i = 0; i < pending_scan_results_length; i++) {
-		int ack = pending_scan_results_buffer[i].no_ack ?
-				SWD_ACK_OK :
-				buf_get_u32(tdo_buffer, pending_scan_results_buffer[i].first, 3);
-
-		if (ack != SWD_ACK_OK) {
+		/* Devices do not reply to DP_TARGETSEL write cmd, ignore received ack */
+		bool check_ack = swd_cmd_returns_ack(pending_scan_results_buffer[i].swd_cmd);
+		int ack = buf_get_u32(tdo_buffer, pending_scan_results_buffer[i].first, 3);
+		if (check_ack && ack != SWD_ACK_OK) {
 			LOG_DEBUG("SWD ack not OK: %d %s", ack,
 				  ack == SWD_ACK_WAIT ? "WAIT" : ack == SWD_ACK_FAULT ? "FAULT" : "JUNK");
-			queued_retval = ack == SWD_ACK_WAIT ? ERROR_WAIT : ERROR_FAIL;
+			queued_retval = swd_ack_to_error_code(ack);
 			goto skip;
 		} else if (pending_scan_results_buffer[i].length) {
 			uint32_t data = buf_get_u32(tdo_buffer, 3 + pending_scan_results_buffer[i].first, 32);
 			int parity = buf_get_u32(tdo_buffer, 3 + 32 + pending_scan_results_buffer[i].first, 1);
 
 			if (parity != parity_u32(data)) {
-				LOG_ERROR("SWD: Read data parity mismatch.");
+				LOG_ERROR("SWD: Read data parity mismatch");
 				queued_retval = ERROR_FAIL;
 				goto skip;
 			}
@@ -2247,13 +2225,14 @@ static void jlink_swd_queue_cmd(uint8_t cmd, uint32_t *dst, uint32_t data, uint3
 	if (queued_retval != ERROR_OK)
 		return;
 
+	pending_scan_results_buffer[pending_scan_results_length].swd_cmd = cmd;
 	cmd |= SWD_CMD_START | SWD_CMD_PARK;
 
 	jlink_queue_data_out(&cmd, 8);
 
 	pending_scan_results_buffer[pending_scan_results_length].first = tap_length;
 
-	if (cmd & SWD_CMD_RnW) {
+	if (cmd & SWD_CMD_RNW) {
 		/* Queue a read transaction. */
 		pending_scan_results_buffer[pending_scan_results_length].length = 32;
 		pending_scan_results_buffer[pending_scan_results_length].buffer = dst;
@@ -2269,14 +2248,11 @@ static void jlink_swd_queue_cmd(uint8_t cmd, uint32_t *dst, uint32_t data, uint3
 
 		jlink_queue_data_out(data_parity_trn, 32 + 1);
 	}
-	pending_scan_results_buffer[pending_scan_results_length].no_ack =
-			(0 == ((cmd ^ swd_cmd(false, false, DP_TARGETSEL)) &
-						  (SWD_CMD_APnDP|SWD_CMD_RnW|SWD_CMD_A32)));
 
 	pending_scan_results_length++;
 
 	/* Insert idle cycles after AP accesses to avoid WAIT. */
-	if (cmd & SWD_CMD_APnDP)
+	if (cmd & SWD_CMD_APNDP)
 		jlink_queue_data_out(NULL, ap_delay_clk);
 }
 
@@ -2288,15 +2264,14 @@ static const struct swd_driver jlink_swd = {
 	.run = &jlink_swd_run_queue,
 };
 
-static const char * const jlink_transports[] = { "jtag", "swd", NULL };
-
 static struct jtag_interface jlink_interface = {
 	.execute_queue = &jlink_execute_queue,
 };
 
 struct adapter_driver jlink_adapter_driver = {
 	.name = "jlink",
-	.transports = jlink_transports,
+	.transport_ids = TRANSPORT_JTAG | TRANSPORT_SWD,
+	.transport_preferred_id = TRANSPORT_JTAG,
 	.commands = jlink_command_handlers,
 
 	.init = &jlink_init,

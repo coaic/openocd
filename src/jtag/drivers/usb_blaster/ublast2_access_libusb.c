@@ -1,20 +1,9 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
 /*
  *   Driver for USB-JTAG, Altera USB-Blaster II and compatibles
  *
  *   Copyright (C) 2013 Franck Jullien franck.jullien@gmail.com
- *
- *   This program is free software; you can redistribute it and/or modify
- *   it under the terms of the GNU General Public License as published by
- *   the Free Software Foundation; either version 2 of the License, or
- *   (at your option) any later version.
- *
- *   This program is distributed in the hope that it will be useful,
- *   but WITHOUT ANY WARRANTY; without even the implied warranty of
- *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *   GNU General Public License for more details.
- *
- *   You should have received a copy of the GNU General Public License
- *   along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
 
@@ -23,6 +12,7 @@
 #endif
 #include <jtag/interface.h>
 #include <jtag/commands.h>
+#include "helper/system.h"
 #include <libusb_helper.h>
 #include <target/image.h>
 
@@ -40,7 +30,7 @@
 #define SECTION_BUFFERSIZE		16384
 
 static int ublast2_libusb_read(struct ublast_lowlevel *low, uint8_t *buf,
-			      unsigned size, uint32_t *bytes_read)
+			      unsigned int size, uint32_t *bytes_read)
 {
 	int ret, tmp = 0;
 
@@ -113,7 +103,8 @@ static int ublast2_write_firmware_section(struct libusb_device_handle *libusb_de
 					     0,
 					     (char *)data_ptr,
 					     chunk_size,
-					     100);
+					     100,
+					     NULL);
 
 		bytes_remaining -= chunk_size;
 		addr += chunk_size;
@@ -133,13 +124,18 @@ static int load_usb_blaster_firmware(struct libusb_device_handle *libusb_dev,
 		return ERROR_FAIL;
 	}
 
+	if (libusb_claim_interface(libusb_dev, 0)) {
+		LOG_ERROR("unable to claim interface");
+		return ERROR_JTAG_INIT_FAILED;
+	}
+
 	ublast2_firmware_image.base_address = 0;
 	ublast2_firmware_image.base_address_set = false;
 
 	int ret = image_open(&ublast2_firmware_image, low->firmware_path, "ihex");
 	if (ret != ERROR_OK) {
 		LOG_ERROR("Could not load firmware image");
-		return ret;
+		goto error_release_usb;
 	}
 
 	/** A host loader program must write 0x01 to the CPUCS register
@@ -159,7 +155,8 @@ static int load_usb_blaster_firmware(struct libusb_device_handle *libusb_dev,
 				     0,
 				     &value,
 				     1,
-				     100);
+				     100,
+				     NULL);
 
 	/* Download all sections in the image to ULINK */
 	for (unsigned int i = 0; i < ublast2_firmware_image.num_sections; i++) {
@@ -167,7 +164,7 @@ static int load_usb_blaster_firmware(struct libusb_device_handle *libusb_dev,
 						     &ublast2_firmware_image, i);
 		if (ret != ERROR_OK) {
 			LOG_ERROR("Error while downloading the firmware");
-			return ret;
+			goto error_close_firmware;
 		}
 	}
 
@@ -180,11 +177,21 @@ static int load_usb_blaster_firmware(struct libusb_device_handle *libusb_dev,
 				     0,
 				     &value,
 				     1,
-				     100);
+				     100,
+				     NULL);
 
+error_close_firmware:
 	image_close(&ublast2_firmware_image);
 
-	return ERROR_OK;
+error_release_usb:
+	/*
+	 * Release claimed interface. Most probably it is already disconnected
+	 * and re-enumerated as new devices after firmware upload, so we do
+	 * not need to care about errors.
+	 */
+	libusb_release_interface(libusb_dev, 0);
+
+	return ret;
 }
 
 static int ublast2_libusb_init(struct ublast_lowlevel *low)
@@ -208,16 +215,14 @@ static int ublast2_libusb_init(struct ublast_lowlevel *low)
 	const uint16_t vids_renum[] = { low->ublast_vid, 0 };
 	const uint16_t pids_renum[] = { low->ublast_pid, 0 };
 
-	if (renumeration == false) {
-		if (jtag_libusb_open(vids_renum, pids_renum, NULL,
-				&low->libusb_dev, NULL) != ERROR_OK) {
+	if (!renumeration) {
+		if (jtag_libusb_open(vids_renum, pids_renum, NULL, &low->libusb_dev, NULL) != ERROR_OK) {
 			LOG_ERROR("Altera USB-Blaster II not found");
 			return ERROR_FAIL;
 		}
 	} else {
 		int retry = 10;
-		while (jtag_libusb_open(vids_renum, pids_renum, NULL,
-				&low->libusb_dev, NULL) != ERROR_OK && retry--) {
+		while (jtag_libusb_open(vids_renum, pids_renum, NULL, &low->libusb_dev, NULL) != ERROR_OK && retry--) {
 			usleep(1000000);
 			LOG_INFO("Waiting for reenumerate...");
 		}
@@ -226,6 +231,12 @@ static int ublast2_libusb_init(struct ublast_lowlevel *low)
 			LOG_ERROR("Altera USB-Blaster II not found");
 			return ERROR_FAIL;
 		}
+	}
+
+	if (libusb_claim_interface(low->libusb_dev, 0)) {
+		LOG_ERROR("unable to claim interface");
+		jtag_libusb_close(low->libusb_dev);
+		return ERROR_JTAG_INIT_FAILED;
 	}
 
 	char buffer[5];
@@ -237,7 +248,8 @@ static int ublast2_libusb_init(struct ublast_lowlevel *low)
 				     0,
 				     buffer,
 				     5,
-				     100);
+				     100,
+				     NULL);
 
 	LOG_INFO("Altera USB-Blaster II found (Firm. rev. = %s)", buffer);
 
@@ -246,6 +258,9 @@ static int ublast2_libusb_init(struct ublast_lowlevel *low)
 
 static int ublast2_libusb_quit(struct ublast_lowlevel *low)
 {
+	if (libusb_release_interface(low->libusb_dev, 0))
+		LOG_ERROR("usb release interface failed");
+
 	jtag_libusb_close(low->libusb_dev);
 	return ERROR_OK;
 };
