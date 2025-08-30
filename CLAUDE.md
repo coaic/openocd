@@ -107,9 +107,9 @@ This project uses Gerrit for code review (not GitHub pull requests):
 ## Branch Information
 
 - **Main development branch**: `rp2040-v0.12.0`
-- **Combined support branch**: `feature/rp2040-rp2350-combined-support`
+- **Current enhanced branch**: `feature/rp2040-rp2350-combined-support` (version 0.12.1+dev)
 
-This is a specialized fork providing comprehensive support for both RP2040 (Raspberry Pi Pico) and RP2350 (Raspberry Pi Pico 2) microcontrollers within the broader OpenOCD ecosystem.
+This is a specialized fork providing comprehensive support for both RP2040 (Raspberry Pi Pico) and RP2350 (Raspberry Pi Pico 2) microcontrollers within the broader OpenOCD ecosystem. The current enhanced version (0.12.1+dev) includes additional fixes for RISC-V alignment warnings, build system improvements, and refined driver support.
 
 ## Key Features
 
