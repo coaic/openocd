@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is OpenOCD (Open On-Chip Debugger), a free and open-source on-chip debugging, in-system programming and boundary-scan testing tool for embedded target devices. This is specifically the Raspberry Pi fork focused on RP2040 support and Raspberry Pi Pico integration.
+This is OpenOCD (Open On-Chip Debugger), a free and open-source on-chip debugging, in-system programming and boundary-scan testing tool for embedded target devices. This is specifically the Raspberry Pi fork with combined support for both RP2040 (Raspberry Pi Pico) and RP2350 (Raspberry Pi Pico 2) microcontrollers.
 
 ## Build System and Development Commands
 
@@ -65,13 +65,22 @@ OpenOCD uses layered configuration:
 2. Target configuration (microcontroller/SoC)
 3. Board configuration (complete development board)
 
+#### RP2040/RP2350 Support
+- **RP2040**: `target/rp2040.cfg` - Original Raspberry Pi Pico
+- **RP2350**: `target/rp2350.cfg` - Raspberry Pi Pico 2 (Cortex-M33/RISC-V)
+- **RP2350 RISC-V**: `target/rp2350-riscv.cfg` - RISC-V core specific
+- **RP2350 Rescue**: `target/rp2350-rescue.cfg` - Recovery mode
+
 Example usage:
 ```bash
-# Using board configuration
-openocd -f board/pico.cfg
-
-# Using separate interface and target configs
+# RP2040 (Pico)
 openocd -f interface/cmsis-dap.cfg -f target/rp2040.cfg
+
+# RP2350 (Pico 2) 
+openocd -f interface/cmsis-dap.cfg -f target/rp2350.cfg
+
+# RP2350 RISC-V cores
+openocd -f interface/cmsis-dap.cfg -f target/rp2350-riscv.cfg
 ```
 
 ## Development Workflow
@@ -98,6 +107,13 @@ This project uses Gerrit for code review (not GitHub pull requests):
 ## Branch Information
 
 - **Main development branch**: `rp2040-v0.12.0`
-- **Current working branch**: `bug/rp2040/20250809_unused_variable-a`
+- **Combined support branch**: `feature/rp2040-rp2350-combined-support`
 
-This is a specialized fork focusing on RP2040 (Raspberry Pi Pico) support within the broader OpenOCD ecosystem.
+This is a specialized fork providing comprehensive support for both RP2040 (Raspberry Pi Pico) and RP2350 (Raspberry Pi Pico 2) microcontrollers within the broader OpenOCD ecosystem.
+
+## Key Features
+
+- **Dual Architecture Support**: RP2040 (dual Cortex-M0+) and RP2350 (dual Cortex-M33 or RISC-V)
+- **Unified Flash Driver**: `rp2xxx.c` supports both chip generations
+- **Enhanced SWD Support**: Multidrop SWD for complex debugging scenarios
+- **Recovery Modes**: Specialized rescue configurations for both platforms
