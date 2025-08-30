@@ -10,6 +10,7 @@
 #include "field_helpers.h"
 
 #include <target/arm_adi_v5.h>
+#include <string.h>
 
 #define DTM_DMI_MAX_ADDRESS_LENGTH	((1<<DTM_DTMCS_ABITS_LENGTH)-1)
 #define DMI_SCAN_MAX_BIT_LENGTH (DTM_DMI_MAX_ADDRESS_LENGTH + DTM_DMI_DATA_LENGTH + DTM_DMI_OP_LENGTH)
@@ -191,15 +192,21 @@ size_t riscv_batch_add_dm_read(struct riscv_batch *batch, uint64_t address)
 	assert(batch->used_scans < batch->allocated_scans);
 	if (batch->emulated) {
 		if (batch->queued_retval == ERROR_OK) {
-			uint32_t *data_in = (uint32_t *)batch->data_in;
-			data_in = &data_in[batch->used_scans];
+			/* Use alignment-safe approach to avoid cast alignment warnings */
+			uint8_t *data_location = batch->data_in + batch->used_scans * sizeof(uint32_t);
 			if (batch->ap) {
 				uint32_t dmi_addr = 4 * riscv_get_dmi_address(batch->target, address);
-				batch->queued_retval = mem_ap_read_u32(batch->ap, dmi_addr, data_in);
+				uint32_t temp_data;
+				batch->queued_retval = mem_ap_read_u32(batch->ap, dmi_addr, &temp_data);
+				if (batch->queued_retval == ERROR_OK)
+					memcpy(data_location, &temp_data, sizeof(uint32_t));
 			} else {
 				uint32_t dmi_addr = riscv_get_dmi_address(batch->target, address);
+				uint32_t temp_data;
 				batch->queued_retval = riscv_dmi_read(batch->target,
-										   data_in, dmi_addr);
+										   &temp_data, dmi_addr);
+				if (batch->queued_retval == ERROR_OK)
+					memcpy(data_location, &temp_data, sizeof(uint32_t));
 			}
 		}
 		batch->read_keys[batch->read_keys_used] = batch->used_scans;
@@ -240,8 +247,10 @@ uint32_t riscv_batch_get_dmi_read_data(const struct riscv_batch *batch, size_t k
 	size_t index = batch->read_keys[key];
 	assert(index < batch->used_scans);
 	if (batch->emulated) {
-		uint32_t *data_in = (uint32_t *)batch->data_in;
-		return data_in[index];
+		/* Use memcpy to avoid alignment issues */
+		uint32_t data;
+		memcpy(&data, batch->data_in + index * sizeof(uint32_t), sizeof(uint32_t));
+		return data;
 	}
 	uint8_t *base = batch->data_in + DMI_SCAN_BUF_SIZE * index;
 	/* extract "data" field from the DMI read result */
